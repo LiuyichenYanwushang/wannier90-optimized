@@ -1735,7 +1735,7 @@ contains
     logical, intent(in) :: on_root
 
     ! local variables
-    integer :: i, j, l, m, nkp, info, ierr
+    integer :: i, j, l, nkp, info, ierr
 
     real(kind=dp), allocatable :: svals(:)
     real(kind=dp), allocatable :: rwork(:)
@@ -1842,14 +1842,13 @@ contains
 
       u_matrix_opt(:, :, nkp) = cmplx_0
       a_matrix(:, :, nkp) = cmplx_0
-      do j = 1, num_wann
-        do i = 1, ndimwin(nkp)
-          do l = 1, num_wann
-            u_matrix_opt(i, j, nkp) = u_matrix_opt(i, j, nkp) + cz(i, l)*cvdag(l, j)
-            a_matrix(i, j, nkp) = a_matrix(i, j, nkp) + cz(i, l)*svals(l)*cvdag(l, j)
-          end do
-        end do
+      call zgemm('N', 'N', ndimwin(nkp), num_wann, num_wann, cmplx_1, cz, num_bands, &
+                 cvdag, num_bands, cmplx_0, u_matrix_opt(:, :, nkp), num_bands)
+      do l = 1, num_wann
+        cz(1:ndimwin(nkp), l) = cz(1:ndimwin(nkp), l)*svals(l)
       end do
+      call zgemm('N', 'N', ndimwin(nkp), num_wann, num_wann, cmplx_1, cz, num_bands, &
+                 cvdag, num_bands, cmplx_0, a_matrix(:, :, nkp), num_bands)
 
       !
       ! CHECK UNITARITY
@@ -1859,12 +1858,12 @@ contains
       ! I have once checked the former statement, now I will just leave here t
       ! for the latter (what this means is that the columns of cu are orthonor
       ! vectors).
+      ! Reuse the SVD workspace for the Gram matrix.
+      call zgemm('C', 'N', num_wann, num_wann, ndimwin(nkp), cmplx_1, u_matrix_opt(:, :, nkp), &
+                 num_bands, u_matrix_opt(:, :, nkp), num_bands, cmplx_0, cz, num_bands)
       do i = 1, num_wann
         do j = 1, num_wann
-          ctmp2 = cmplx_0
-          do m = 1, ndimwin(nkp)
-            ctmp2 = ctmp2 + u_matrix_opt(m, j, nkp)*conjg(u_matrix_opt(m, i, nkp))
-          end do
+          ctmp2 = cz(i, j)
           if ((i .eq. j) .and. (abs(ctmp2 - cmplx_1) .gt. eps5)) then
             if (on_root) write (stdout, *) ' ERROR: unitarity of initial U'
             if (on_root) write (stdout, '(1x,a,i2)') 'nkp= ', nkp
@@ -2001,9 +2000,6 @@ contains
     integer :: nzero
 
     complex(kind=dp) :: ctmp
-    complex(kind=dp), allocatable :: cp_s(:, :)
-    complex(kind=dp), allocatable :: cq_froz(:, :)
-    complex(kind=dp), allocatable :: cpq(:, :)
     complex(kind=dp), allocatable :: cqpq(:, :)
 
     logical :: take
@@ -2049,21 +2045,6 @@ contains
       call set_error_alloc(error, 'Error allocating cz in dis_proj_froz', comm)
       return
     end if
-    allocate (cp_s(num_bands, num_bands), stat=ierr)
-    if (ierr /= 0) then
-      call set_error_alloc(error, 'Error allocating cp_s in dis_proj_froz', comm)
-      return
-    end if
-    allocate (cq_froz(num_bands, num_bands), stat=ierr)
-    if (ierr /= 0) then
-      call set_error_alloc(error, 'Error allocating cq_froz in dis_proj_froz', comm)
-      return
-    end if
-    allocate (cpq(num_bands, num_bands), stat=ierr)
-    if (ierr /= 0) then
-      call set_error_alloc(error, 'Error allocating cpq in dis_proj_froz', comm)
-      return
-    end if
     allocate (cqpq(num_bands, num_bands), stat=ierr)
     if (ierr /= 0) then
       call set_error_alloc(error, 'Error allocating cqpq in dis_proj_froz', comm)
@@ -2085,33 +2066,14 @@ contains
       ! If there are non-frozen states, compute the num_wann-ndimfroz(nkp) leadin
       ! eigenvectors of cqpq
       if (num_wann .gt. ndimfroz(nkp)) then
-        cq_froz = cmplx_0
-        cp_s = cmplx_0
+        ! Q is diagonal: Q U U^H Q masks the frozen rows and columns.
+        call zgemm('N', 'C', ndimwin(nkp), ndimwin(nkp), num_wann, cmplx_1, u_matrix_opt(:, :, nkp), &
+                   num_bands, u_matrix_opt(:, :, nkp), num_bands, cmplx_0, cqpq, num_bands)
         do n = 1, ndimwin(nkp)
-          do m = 1, ndimwin(nkp)
-            do l = 1, num_wann
-              cp_s(m, n) = cp_s(m, n) + u_matrix_opt(m, l, nkp)*conjg(u_matrix_opt(n, l, nkp))
-            end do
-          end do
-          if (.not. lfrozen(n, nkp)) cq_froz(n, n) = cmplx_1
-        end do
-
-        cpq = cmplx_0
-        do n = 1, ndimwin(nkp)
-          do m = 1, ndimwin(nkp)
-            do l = 1, ndimwin(nkp)
-              cpq(m, n) = cpq(m, n) + cp_s(m, l)*cq_froz(l, n)
-            end do
-          end do
-        end do
-
-        cqpq = cmplx_0
-        do n = 1, ndimwin(nkp)
-          do m = 1, ndimwin(nkp)
-            do l = 1, ndimwin(nkp)
-              cqpq(m, n) = cqpq(m, n) + cq_froz(m, l)*cpq(l, n)
-            end do
-          end do
+          if (lfrozen(n, nkp)) then
+            cqpq(1:ndimwin(nkp), n) = cmplx_0
+            cqpq(n, 1:ndimwin(nkp)) = cmplx_0
+          end if
         end do
 
         ! DEBUG
@@ -2324,21 +2286,6 @@ contains
     deallocate (cqpq, stat=ierr)
     if (ierr /= 0) then
       call set_error_dealloc(error, 'Error deallocating cqpq in dis_proj_froz', comm)
-      return
-    end if
-    deallocate (cpq, stat=ierr)
-    if (ierr /= 0) then
-      call set_error_dealloc(error, 'Error deallocating cpq in dis_proj_froz', comm)
-      return
-    end if
-    deallocate (cq_froz, stat=ierr)
-    if (ierr /= 0) then
-      call set_error_dealloc(error, 'Error deallocating cq_froz in dis_proj_froz', comm)
-      return
-    end if
-    deallocate (cp_s, stat=ierr)
-    if (ierr /= 0) then
-      call set_error_dealloc(error, 'Error deallocating cp_s in dis_proj_froz', comm)
       return
     end if
     deallocate (cz, stat=ierr)
@@ -3454,29 +3401,38 @@ contains
     !! HERMITIAN MATRIX AT THE NKP-TH K-POINT
 
     ! local variables
-    integer          :: l, m, n, p, q, nn, nkp2, ndimk
-    complex(kind=dp) :: csum
+    integer :: m, n, nn, nkp2, ndimk, first
+    logical :: consecutive
 
     if (timing_level > 1) call io_stopwatch_start('dis: extract: zmatrix', timer)
 
     cmtrx = cmplx_0
     ndimk = ndimwin(nkp) - ndimfroz(nkp)
+    first = indxnfroz(1, nkp)
+    consecutive = .true.
+    do n = 1, ndimk
+      if (indxnfroz(n, nkp) /= first+n-1) consecutive = .false.
+    end do
     do nn = 1, nntot
       nkp2 = nnlist(nkp, nn)
-      call zgemm('N', 'N', num_bands, num_wann, ndimwin(nkp2), cmplx_1, &
-                 m_matrix_orig_local(:, :, nn, nkp_loc), num_bands, u_matrix_opt(:, :, nkp2), &
-                 num_bands, cmplx_0, cbw, num_bands)
-      do n = 1, ndimk
-        q = indxnfroz(n, nkp)
-        do m = 1, n
-          p = indxnfroz(m, nkp)
-          csum = cmplx_0
-          do l = 1, num_wann
-            csum = csum + cbw(p, l)*conjg(cbw(q, l))
-          end do
-          cmtrx(m, n) = cmtrx(m, n) + cmplx(wb(nn), 0.0_dp, kind=dp)*csum
-          cmtrx(n, m) = conjg(cmtrx(m, n))
+      ! Form only the non-frozen rows when they are contiguous.
+      if (consecutive) then
+        call zgemm('N', 'N', ndimk, num_wann, ndimwin(nkp2), cmplx_1, &
+                   m_matrix_orig_local(first:first+ndimk-1, :ndimwin(nkp2), nn, nkp_loc), ndimk, u_matrix_opt(:, :, nkp2), &
+                   num_bands, cmplx_0, cbw, num_bands)
+      else
+        call zgemm('N', 'N', num_bands, num_wann, ndimwin(nkp2), cmplx_1, &
+                   m_matrix_orig_local(:, :, nn, nkp_loc), num_bands, u_matrix_opt(:, :, nkp2), &
+                   num_bands, cmplx_0, cbw, num_bands)
+        do n = 1, num_wann
+          cbw(1:ndimk, n) = cbw(indxnfroz(1:ndimk, nkp), n)
         end do
+      end if
+      call zherk('U', 'N', ndimk, num_wann, wb(nn), cbw, num_bands, 1.0_dp, cmtrx, num_bands)
+    end do
+    do n = 1, ndimk
+      do m = 1, n-1
+        cmtrx(n, m) = conjg(cmtrx(m, n))
       end do
     end do
 

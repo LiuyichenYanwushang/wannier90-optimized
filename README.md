@@ -1,3 +1,17 @@
+## Wannier90 4.0.3 performance branch
+
+This is an independent build of [Wannier90 v4.0.3](https://github.com/wannier-developers/wannier90/releases/tag/v4.0.3).
+See [performance notes and validation](PERFORMANCE.md) for MPI settings,
+optimized input formats, and reproduction instructions.
+
+Changes by LiuyichenYanwushang on 2026-12-23 cover VASP overlap input
+(`src/overlap.F90`), BLAS-based disentanglement (`src/disentangle.F90`),
+and distributed checkpoint collection (`src/library_extra.F90`).
+The release snapshot omits upstream GitHub Actions workflows.
+The original [LGPL license](LICENSE) applies.
+
+---
+
 <p align="center">
   <img src="docs/logos/wannier-logo.png" alt="Wannier90" width="400">
 </p>

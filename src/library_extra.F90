@@ -300,7 +300,7 @@ contains
   end subroutine read_eigvals
 
   subroutine write_chkpt(common_data, label, istdout, istderr, ierr)
-    use w90_comms, only: comms_reduce, mpirank
+    use w90_comms, only: comms_no_sync_recv, comms_no_sync_send, comms_barrier, mpirank
     use w90_error_base, only: w90_error_type
     use w90_error, only: set_error_alloc, set_error_dealloc, set_error_fatal
     use w90_wannier90_readwrite, only: w90_wannier90_readwrite_write_chkpt
@@ -315,14 +315,12 @@ contains
 
     ! local variables
     complex(kind=dp), allocatable :: m(:, :, :, :)
-    integer, allocatable :: global_k(:)
     integer, pointer :: nw, nb, nk, nn
-    integer :: rank, nkrank, ikg, ikl, istat
+    integer :: rank, owner, ikg, ikl, istat, ib
     type(w90_error_type), allocatable :: error
 
     ierr = 0
     rank = mpirank(common_data%comm)
-    nkrank = count(common_data%dist_kpoints == rank)
 
     nb => common_data%num_bands
     nk => common_data%num_kpts
@@ -344,40 +342,42 @@ contains
       return
     end if
 
-    allocate (global_k(nkrank), stat=istat)
+    ! Each k point has one owner. Gather one neighbour at a time
+    ! instead of reducing a zero-padded global array on every rank.
+    ! Use a compact staging slice because local leading dimensions
+    ! can exceed nw in the disentanglement case.
+    if (rank == 0) then
+      allocate (m(nw, nw, nn, nk), stat=istat)
+    else
+      allocate (m(nw, nw, 1, 1), stat=istat)
+    end if
     if (istat /= 0) then
-      call set_error_alloc(error, 'Error allocating global_k in write_chkpt', common_data%comm)
+      call set_error_alloc(error, 'Error allocating m in write_chkpt', common_data%comm)
       call prterr(error, ierr, istdout, istderr, common_data%comm)
       return
     end if
-
-    global_k = huge(1)
-    ikl = 1
+    ikl = 0
     do ikg = 1, nk
-      if (rank == common_data%dist_kpoints(ikg)) then
-        global_k(ikl) = ikg
-        ikl = ikl + 1
+      owner = common_data%dist_kpoints(ikg)
+      if (rank == owner) ikl = ikl + 1
+      if (owner == 0) then
+        if (rank == 0) m(:, :, :, ikg) = common_data%m_matrix_local(1:nw, 1:nw, :, ikl)
+      else if (rank == owner .or. rank == 0) then
+        do ib = 1, nn
+          if (rank == owner) then
+            m(:, :, 1, 1) = common_data%m_matrix_local(1:nw, 1:nw, ib, ikl)
+            call comms_no_sync_send(m(1, 1, 1, 1), nw*nw, 0, error, common_data%comm)
+          else
+            call comms_no_sync_recv(m(1, 1, ib, ikg), nw*nw, owner, error, common_data%comm)
+          end if
+          if (allocated(error)) then
+            call prterr(error, ierr, istdout, istderr, common_data%comm)
+            return
+          end if
+        end do
       end if
     end do
-
-    ! reassemble full m matrix by MPI reduction
-    !
-    ! allocating and partially assigning the full matrix on all ranks and reducing is a terrible idea
-    ! alternatively, allocate on root and use point-to-point
-    ! or, if required only for checkpoint file writing, then use mpi-io (but needs to be ordered io, alas)
-    ! or, even better, use parallel hdf5. JJ Nov 22
-    allocate (m(nw, nw, nn, nk), stat=istat) ! all kpts
-    if (istat /= 0) call set_error_alloc(error, 'Error allocating m in write_chkpt', common_data%comm)
-    if (allocated(error)) then
-      call prterr(error, ierr, istdout, istderr, common_data%comm)
-      return
-    end if
-    m(:, :, :, :) = 0.d0
-    do ikl = 1, nkrank
-      ikg = global_k(ikl)
-      m(:, :, :, ikg) = common_data%m_matrix_local(1:nw, 1:nw, :, ikl)
-    end do
-    call comms_reduce(m(1, 1, 1, 1), nw*nw*nn*nk, 'SUM', error, common_data%comm)
+    call comms_barrier(error, common_data%comm)
     if (allocated(error)) then
       call prterr(error, ierr, istdout, istderr, common_data%comm)
       return

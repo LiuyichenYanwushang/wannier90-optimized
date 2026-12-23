@@ -1,0 +1,24 @@
+#===================
+# g95
+#===================
+F90 = g95
+FCOPTS = -O2
+LDOPTS = -O2
+
+
+
+# f90wrap location
+F90WRAP = f90wrap
+
+#=======================
+# ATLAS Blas and LAPACK
+#=======================
+#LIBDIR = /usr/local/lib
+#LIBS = -L$(LIBDIR)  -llapack -lf77blas -lcblas -latlas
+
+
+#=======================
+# NETLIB LAPACK and BLAS
+#=======================
+#LIBDIR = /usr/local/lib
+#LIBS = -L$(LIBDIR)  -llapack -lblas

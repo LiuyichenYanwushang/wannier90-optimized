@@ -1,0 +1,26 @@
+#=======================
+# NAG
+#=======================
+
+F90 = nagfor
+FCOPTS = -DNAG
+
+#=======================
+# ATLAS Blas and LAPACK
+#=======================
+LIBDIR = /usr/local/lib
+LIBS = -L$(LIBDIR)  -llapack -lf77blas -lcblas -latlas
+
+#=======================
+# NETLIB LAPACK and BLAS
+#=======================
+
+#LIBDIR = /usr/local/lib
+#LIBS = -L$(LIBDIR)  -llapack -lblas
+
+
+# f90wrap location
+F90WRAP = f90wrap
+
+# ACML for blas and lapack
+LIBS = -lacml

@@ -46,3 +46,46 @@ bzip2 -dc test-suite/tests/testw90_example03/silicon.mmn.bz2 > "$work/silicon.mm
 cd "$work"
 python3 "$root/test-suite/check_vasp_mmn.py" silicon mpirun -np 2 "$root/build/wannier90.x"
 ```
+
+## postw90 memory use
+
+No new input flags are needed. For checkpoint-based calculations including
+`gyrotropic_task = -NOA`, postw90 skips the sequential overlap record in
+place. Wannier90 restarts still read it. Each MPI rank releases the
+disentanglement rotation after constructing the interpolation data and
+keeps the localization rotation only for a scissors correction.
+
+With `use_ws_distance = true`, postw90 builds the Wigner-Seitz index map
+from integer translations, without a second array of Cartesian translations.
+Only the index map and degeneracies are needed after setup. The underlying
+real-space operators are still replicated across MPI ranks.
+
+The ordinary position-operator path now accumulates neighbour contributions
+directly in the input file order. This can change floating-point rounding.
+The `transl_inv_full = true` path keeps its neighbour dimension because it
+needs separate phase factors.
+
+For W Wannier functions, K input k-points, B neighbours and R original
+Wigner-Seitz grid points, the principal changes with double precision
+and 32-bit integers are
+
+| Allocation | Memory change |
+| --- | --- |
+| Checkpoint overlaps | Avoid 16 W² K B bytes per rank |
+| Cartesian WS coordinates | Avoid 192 W² R bytes per rank |
+| Integer WS coordinates | Release 96 W² R bytes per rank after mapping |
+| Ordinary position operator on root | Accumulate into 48 W² K bytes without the 48 W² K B byte intermediate |
+
+These arrays have different lifetimes. Measure peak resident memory on
+the same input and MPI layout before comparing builds. For a single
+process on Linux, run `/usr/bin/time -v /path/to/postw90.x seed` in a
+prepared case directory. The Te regression cases exercise NOA with
+and without Wigner-Seitz distances.
+
+In a single-process memory stress test, the median maximum RSS of three
+runs fell from 308.0 MiB at commit c82e5f2 to 111.3 MiB. The synthetic
+input used 16 independent copies of the nine-band Te subspace, with
+144 Wannier functions, a 2×2×2 input grid, eight neighbours, WS distances
+enabled and one interpolation point. The printed orbital NOA tables were
+identical. This measures initialization and a single interpolation step.
+Savings depend on the model and MPI layout.

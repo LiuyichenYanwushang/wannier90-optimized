@@ -172,12 +172,15 @@ contains
 
       if (ws_region%use_ws_distance) then
         call ws_translate_dist(ws_distance, ws_region, num_wann, wannier_data%centres, real_lattice, &
-                               mp_grid, wigner_seitz%nrpts, wigner_seitz%irvec, error, comm)
+                               mp_grid, wigner_seitz%nrpts, wigner_seitz%irvec, error, comm, store_cartesian=.false.)
         if (allocated(error)) return
       end if
 
       call wigner_seitz_opt_setup(ws_distance, ws_region, wigner_seitz, num_wann, real_lattice, &
                                   wigner_seitz%nrpts, error, comm)
+      if (allocated(error)) return
+      ! Interpolation now uses ir_ind_ws_to_pw90 and ndeg only.
+      if (allocated(ws_distance%irdist)) deallocate (ws_distance%irdist)
 
     end if
 
@@ -863,7 +866,7 @@ contains
       call set_error_alloc(error, 'Error allocating v_matrix in pw90common_wanint_data_dist', comm)
       return
     end if
-    ! u_matrix and u_matrix_opt are stored on root only
+    ! Only root constructs V. Every rank has read the checkpoint.
     if (on_root) then
       if (.not. have_disentangled) then
         v_matrix(1:num_wann, :, :) = u_matrix(1:num_wann, :, :)
@@ -880,10 +883,12 @@ contains
           end do
         end do
       end if
-      if (allocated(u_matrix_opt)) deallocate (u_matrix_opt)
-      if (.not. (num_valence_bands > 0 .and. abs(scissors_shift) > 1.0e-7_dp)) then
-        if (allocated(u_matrix)) deallocate (u_matrix)
-      end if
+    end if
+    if (allocated(u_matrix_opt)) deallocate (u_matrix_opt)
+    if (.not. (num_valence_bands > 0 .and. abs(scissors_shift) > 1.0e-7_dp)) then
+      if (allocated(u_matrix)) deallocate (u_matrix)
+      ! Downstream assumed-shape arguments still require a valid array.
+      allocate (u_matrix(0, 0, 0))
     end if
     call comms_bcast(v_matrix(1, 1, 1), num_bands*num_wann*num_kpts, error, comm)
     if (allocated(error)) return

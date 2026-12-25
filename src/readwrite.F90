@@ -2099,7 +2099,7 @@ contains
 
     complex(kind=dp), intent(inout) :: u_matrix(:, :, :)
     complex(kind=dp), intent(inout) :: u_matrix_opt(:, :, :)
-    complex(kind=dp), intent(inout) :: m_matrix(:, :, :, :)
+    complex(kind=dp), optional, intent(inout) :: m_matrix(:, :, :, :)
 
     real(kind=dp), intent(in) :: kpt_latt(:, :)
     real(kind=dp), intent(inout) :: omega_invariant
@@ -2307,7 +2307,7 @@ contains
 
     complex(kind=dp), intent(inout) :: u_matrix(:, :, :)
     complex(kind=dp), intent(inout) :: u_matrix_opt(:, :, :)
-    complex(kind=dp), intent(inout) :: m_matrix(:, :, :, :)
+    complex(kind=dp), optional, intent(inout) :: m_matrix(:, :, :, :)
 
     real(kind=dp), intent(inout) :: omega_invariant
 
@@ -2353,9 +2353,14 @@ contains
     ! U_matrix
     read (chk_unit, err=125) (((u_matrix(i, j, k), i=1, num_wann), j=1, num_wann), k=1, num_kpts)
 
-    ! M_matrix
-    read (chk_unit, err=126) &
-      ((((m_matrix(i, j, k, l), i=1, num_wann), j=1, num_wann), k=1, kmesh_info%nntot), l=1, num_kpts)
+    ! Postprocessing needs the centres following M, but never restarts
+    ! localization. An empty sequential read skips the entire M record.
+    if (present(m_matrix)) then
+      read (chk_unit, err=126) &
+        ((((m_matrix(i, j, k, l), i=1, num_wann), j=1, num_wann), k=1, kmesh_info%nntot), l=1, num_kpts)
+    else
+      read (chk_unit, err=126, end=126)
+    end if
 
     ! wannier_centres
     read (chk_unit, err=127) ((wannier_data%centres(i, j), i=1, 3), j=1, num_wann)

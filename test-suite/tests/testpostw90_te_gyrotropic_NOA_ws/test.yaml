@@ -1,0 +1,7 @@
+description: NOA with Wigner-Seitz distances and translationally invariant diagonal elements
+profile: postw90_gyro
+runs:
+  - input: Te.win
+    output: Te-gyrotropic-NOA_orb.dat
+prepare:
+  - chk_from_bz2: "*.chk.fmt.bz2"

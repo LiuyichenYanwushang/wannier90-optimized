@@ -70,7 +70,7 @@ contains
   !================================================!
 
   subroutine ws_translate_dist(ws_distance, ws_region, num_wann, wannier_centres, real_lattice, &
-                               mp_grid, nrpts, irvec, error, comm, force_recompute)
+                               mp_grid, nrpts, irvec, error, comm, force_recompute, store_cartesian)
     !================================================!
     !! Find the supercell translation (i.e. the translation by a integer number of
     !! supercell vectors, the supercell being defined by the mp_grid) that
@@ -102,7 +102,10 @@ contains
 
     logical, optional, intent(in):: force_recompute ! set to true to force recomputing everything
 
+    logical, optional, intent(in) :: store_cartesian
+
     ! local variables
+    logical :: need_cartesian
     real(kind=dp) :: inv_lattice(3, 3)
     integer  :: iw, jw, ideg, ir, ierr
     integer :: shifts(3, ndegenx)
@@ -116,8 +119,14 @@ contains
         if (allocated(error)) return
       end if
     end if
-    if (ws_distance%done) return
-    ws_distance%done = .true.
+    need_cartesian = .true.
+    if (present(store_cartesian)) need_cartesian = store_cartesian
+    if (ws_distance%done) then
+      ! postw90 can discard the coordinate tables after building its map.
+      if (allocated(ws_distance%irdist) .and. (.not. need_cartesian .or. allocated(ws_distance%crdist))) return
+      call clean_ws_translate(ws_distance, error, comm)
+      if (allocated(error)) return
+    end if
 
     if (ndegenx*num_wann*nrpts <= 0) then
       call set_error_fatal(error, "unexpected dimensions in ws_translate_dist", comm)
@@ -129,10 +138,12 @@ contains
       call set_error_alloc(error, 'Error in allocating irdist_ws in ws_translate_dist', comm)
       return
     end if
-    allocate (ws_distance%crdist(3, ndegenx, num_wann, num_wann, nrpts), stat=ierr)
-    if (ierr /= 0) then
-      call set_error_alloc(error, 'Error in allocating crdist_ws in ws_translate_dist', comm)
-      return
+    if (need_cartesian) then
+      allocate (ws_distance%crdist(3, ndegenx, num_wann, num_wann, nrpts), stat=ierr)
+      if (ierr /= 0) then
+        call set_error_alloc(error, 'Error in allocating crdist_ws in ws_translate_dist', comm)
+        return
+      end if
     end if
     allocate (ws_distance%ndeg(num_wann, num_wann, nrpts), stat=ierr)
     if (ierr /= 0) then
@@ -143,7 +154,7 @@ contains
     !translation_centre_frac = 0._dp
     ws_distance%ndeg = 0
     ws_distance%irdist = 0
-    ws_distance%crdist = 0
+    if (need_cartesian) ws_distance%crdist = 0
 
     call utility_inverse_mat(real_lattice, inv_lattice)
     do ir = 1, nrpts
@@ -168,6 +179,7 @@ contains
 
           do ideg = 1, ws_distance%ndeg(iw, jw, ir)
             ws_distance%irdist(:, ideg, iw, jw, ir) = irvec(:, ir) + shifts(:, ideg)
+            if (.not. need_cartesian) cycle
             tmp_frac = REAL(ws_distance%irdist(:, ideg, iw, jw, ir), kind=dp)
             CALL utility_frac_to_cart(tmp_frac, tmp, real_lattice)
             ws_distance%crdist(:, ideg, iw, jw, ir) = tmp
@@ -175,6 +187,7 @@ contains
         end do
       end do
     end do
+    ws_distance%done = .true.
   end subroutine ws_translate_dist
 
   !================================================!

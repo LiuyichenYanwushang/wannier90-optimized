@@ -446,7 +446,7 @@ contains
     complex(kind=dp), intent(in) :: v_matrix(:, :, :)
     complex(kind=dp), allocatable, intent(inout) :: AA_R(:, :, :, :) ! <0n|r|Rm>
     complex(kind=dp), allocatable :: AA_R_temp(:, :, :)
-    complex(kind=dp), allocatable :: AA_R_b(:, :, :, :)
+    complex(kind=dp), allocatable :: AA_R_b(:, :, :)
 
     logical, intent(in) :: have_disentangled
     character(len=50), intent(in) :: seedname
@@ -454,13 +454,12 @@ contains
     ! local variables
     complex(kind=dp), allocatable :: AA_q_b(:, :, :, :, :)
     complex(kind=dp), allocatable :: AA_q(:, :, :, :)
-    complex(kind=dp), allocatable :: AA_q_b_diag(:, :, :)
     complex(kind=dp), allocatable :: AA_q_loc(:, :, :)
     complex(kind=dp), allocatable :: S_o(:, :)
     complex(kind=dp), allocatable :: S(:, :)
     integer                       :: n, m, i, j, &
-                                     ik, ik2, ik_prev, nn, inn, nnl, nnm, nnn, &
-                                     idir, ncount, nn_count, mmn_in, &
+                                     ik, ik2, nn, inn, nnl, nnm, nnn, &
+                                     idir, ncount, mmn_in, &
                                      nb_tmp, nkp_tmp, nntot_tmp, file_unit, &
                                      ir, io, w
     integer, allocatable          :: num_states(:)
@@ -494,20 +493,29 @@ contains
     ! transforming overlap matrices defined on the ab-initio
     ! reciprocal mesh
     !
-    ! Do everything on root, broadcast AA_R at the end (smaller than S_o)
+    ! Read overlaps on root, distribute the Fourier transform and broadcast AA_R.
     !
-    if (on_root) then
-      allocate (AA_q_b(num_wann, num_wann, num_kpts, kmesh_info%nntot, 3))
-      AA_R = cmplx_0
+    ! Only the full translationally invariant method needs separate
+    ! neighbours for the phase factors. Scatterv ignores non-root send buffers.
+    if (pw90_berry%transl_inv_full) then
+      if (on_root) then
+        allocate (AA_q_b(num_wann, num_wann, num_kpts, kmesh_info%nntot, 3))
+        AA_q_b = cmplx_0
+      else
+        allocate (AA_q_b(1, 1, 1, kmesh_info%nntot, 3))
+      end if
     else
-      allocate (AA_q_b(1, 1, 1, kmesh_info%nntot, 3))
+      if (on_root) then
+        allocate (AA_q(num_wann, num_wann, num_kpts, 3))
+        AA_q = cmplx_0
+      else
+        allocate (AA_q(1, 1, 1, 3))
+      end if
     end if
-    !
+
     if (on_root) then
       allocate (S_o(num_bands, num_bands))
       allocate (S(num_wann, num_wann))
-      allocate (AA_q_b_diag(num_wann, kmesh_info%nntot, 3))
-
       allocate (num_states(num_kpts))
 
       wigner_seitz%wannier_centres_from_AA_R(:, :) = 0.d0
@@ -543,9 +551,6 @@ contains
         return
       end if
 
-      AA_q_b = cmplx_0
-      ik_prev = 0
-
       ! Composite loop over k-points ik (outer loop) and neighbors ik2 (inner)
       do ncount = 1, num_kpts*kmesh_info%nntot
         !
@@ -560,14 +565,6 @@ contains
           end do
         end do
 
-        !debug
-        !OK
-        !if(ik.ne.ik_prev .and.ik_prev.ne.0) then
-        !   if(nn_count.ne.nntot)&
-        !        write(stdout,*) 'something wrong in get_AA_R!'
-        !endif
-        !enddebug
-        if (ik .ne. ik_prev) nn_count = 0
         nn = 0
         nn_found = .false.
         do inn = 1, kmesh_info%nntot
@@ -591,7 +588,6 @@ contains
           call set_error_fatal(error, 'Neighbour not found', comm)
           return
         end if
-        nn_count = nn_count + 1 !Check: can also be place after nn=inn (?)
 
         ! Wannier-gauge overlap matrix S in the projected subspace
         !
@@ -608,40 +604,29 @@ contains
             - kmesh_info%wb(nn)*kmesh_info%bk(:, nn, ik)*aimag(log(S(i, i)))/num_kpts
         end do
 
-        ! Berry connection matrix
-        !
-        if (pw90_berry%transl_inv .and. ik .ne. ik_prev) AA_q_b_diag(:, :, :) = cmplx_0
+        ! Eq. (31) of MV97 replaces i*S_nn by -Im log(S_nn).
+        ! Apply it before summing so each neighbour contributes once.
+        if (pw90_berry%transl_inv) then
+          do i = 1, num_wann
+            S(i, i) = cmplx_i*aimag(log(S(i, i)))
+          end do
+        end if
 
-        nno = nn
-        if (pw90_berry%transl_inv_full) nno = kmesh_info%nninv(nn, ik) ! reorder AA_q_b nn indices required for transl_inv_full method
-
-        do idir = 1, 3
-          AA_q_b(:, :, ik, nno, idir) = AA_q_b(:, :, ik, nno, idir) &
-                                        + cmplx_i*kmesh_info%wb(nn)*kmesh_info%bk(idir, nn, ik)*S(:, :)
-          if (pw90_berry%transl_inv) then
-            !
-            ! Rewrite band-diagonal elements a la Eq.(31) of MV97
-            !
-            do i = 1, num_wann
-              AA_q_b_diag(i, nno, idir) = AA_q_b_diag(i, nno, idir) &
-                                          - kmesh_info%wb(nn)*kmesh_info%bk(idir, nn, ik) &
-                                          *aimag(log(S(i, i)))
-            end do
-          end if
-        end do
-
-        do idir = 1, 3
-          if (pw90_berry%transl_inv) then
-            do n = 1, num_wann
-              AA_q_b(n, n, ik, nno, idir) = AA_q_b_diag(n, nno, idir)
-            end do
-          end if
-        end do
-
-        ik_prev = ik
+        if (pw90_berry%transl_inv_full) then
+          nno = kmesh_info%nninv(nn, ik)
+          do idir = 1, 3
+            AA_q_b(:, :, ik, nno, idir) = AA_q_b(:, :, ik, nno, idir) &
+                                          + cmplx_i*kmesh_info%wb(nn)*kmesh_info%bk(idir, nn, ik)*S
+          end do
+        else
+          do idir = 1, 3
+            AA_q(:, :, ik, idir) = AA_q(:, :, ik, idir) + cmplx_i*kmesh_info%wb(nn)*kmesh_info%bk(idir, nn, ik)*S
+          end do
+        end if
       end do !ncount
 
       close (mmn_in)
+      deallocate (S_o, S, num_states)
 
       if (sum((wigner_seitz%wannier_centres_from_AA_R - wann_data%centres)**2) > 1.0e-08) then
         if (pw90_berry%guiding_centres) then
@@ -690,7 +675,9 @@ contains
       allocate (AA_q_loc(num_wann, num_wann, counts(mpirank(comm))))
       allocate (AA_R_temp(num_wann, num_wann, wigner_seitz%nrpts))
       if (on_root) then
-        allocate (AA_R_b(num_wann, num_wann, wigner_seitz%nrpts_pw90, 3))
+        ! Reuse one Cartesian component and accumulate over neighbours.
+        AA_R = cmplx_0
+        allocate (AA_R_b(num_wann, num_wann, wigner_seitz%nrpts_pw90))
         allocate (phase2(wigner_seitz%nrpts_pw90))
       end if
 
@@ -703,14 +690,16 @@ contains
 
           if (on_root) then
             ! Apply degeneracy factor and reorder according to the wigner-seitz vectors
-            call operator_wigner_setup(ws_distance, ws_region, wigner_seitz, num_wann, AA_R_temp, AA_R_b(:, :, :, idir))
+            call operator_wigner_setup(ws_distance, ws_region, wigner_seitz, num_wann, AA_R_temp, AA_R_b)
 
             phase2 = -0.5_dp*(wigner_seitz%crvec_pw90(1, :)*kmesh_info%bk(1, nn, 1) + &
                               wigner_seitz%crvec_pw90(2, :)*kmesh_info%bk(2, nn, 1) + &
                               wigner_seitz%crvec_pw90(3, :)*kmesh_info%bk(3, nn, 1))
 
             phase2 = exp(cmplx_i*phase2)
-            AA_R(:, :, :, idir) = AA_R(:, :, :, idir) + AA_R_b(:, :, :, idir)*spread(spread(phase2, 1, num_wann), 1, num_wann)
+            do ir = 1, wigner_seitz%nrpts_pw90
+              AA_R(:, :, ir, idir) = AA_R(:, :, ir, idir) + AA_R_b(:, :, ir)*phase2(ir)
+            end do
           end if
         end do
       end do
@@ -735,12 +724,7 @@ contains
         end do
       end if
     else
-      allocate (AA_q(num_wann, num_wann, num_kpts, 3))
-
       if (on_root) then
-        AA_q = sum(AA_q_b, 4)
-        deallocate (AA_q_b)
-
         ! Since Eq.(44) WYSV06 does not preserve the Hermiticity of the
         ! Berry potential matrix, take Hermitean part (whether this
         ! makes a difference or not for e.g. the AHC, depends on which

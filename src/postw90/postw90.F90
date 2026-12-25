@@ -85,9 +85,6 @@ program postw90
   real(kind=dp) :: time0, time1, time2
   type(pw90_physical_constants_type) :: physics
 
-  ! this is a dummy that is not used in postw90, DO NOT use
-  complex(kind=dp), allocatable :: m_matrix(:, :, :, :)
-
   complex(kind=dp), allocatable :: HH_R(:, :, :) !  <0n|r|Rm>
   !! $$\langle 0n | H | Rm \rangle$$
 
@@ -162,7 +159,6 @@ program postw90
   complex(kind=dp), allocatable :: u_matrix_opt(:, :, :)
 
   ! optimally smooth states.
-  ! m_matrix we store here, becuase it is needed for restart of wannierise
   complex(kind=dp), allocatable :: u_matrix(:, :, :)
   real(kind=dp) :: scissors_shift
   integer :: mp_grid(3)
@@ -370,26 +366,19 @@ program postw90
 
   if (.not. effective_model) then
 
-    ! Read files seedname.chk (overlap matrices, unitary matrices for
-    ! both disentanglement and maximal localization, etc.)
+    ! Read rotations and centres from seedname.chk, skipping the overlap record.
 
-    !if (on_root) then
-    allocate (u_matrix_opt(num_bands, num_wann, num_kpts), stat=ierr)
-    allocate (u_matrix(num_bands, num_wann, num_kpts), stat=ierr)
-    allocate (m_matrix(num_wann, num_wann, kmesh_info%nntot, num_kpts), stat=ierr)
-    !else
-    !  allocate (m_matrix(0, 0, 0, 0))
-    !endif
-    !m_matrix = cmplx_0
+    allocate (u_matrix_opt(num_bands, num_wann, num_kpts))
+    allocate (u_matrix(num_wann, num_wann, num_kpts))
 
-    !if (on_root) then
     num_exclude_bands = 0
     if (allocated(exclude_bands)) num_exclude_bands = size(exclude_bands)
     call w90_readwrite_read_chkpt(dis_window, exclude_bands, kmesh_info, kpt_latt, wann_data, &
-                                  m_matrix, u_matrix, u_matrix_opt, real_lattice, &
-                                  omega_invariant, mp_grid, num_bands, num_exclude_bands, &
-                                  num_kpts, num_wann, checkpoint, have_disentangled, .true., &
-                                  seedname, stdout, error, comm)
+                                  u_matrix=u_matrix, u_matrix_opt=u_matrix_opt, real_lattice=real_lattice, &
+                                  omega_invariant=omega_invariant, mp_grid=mp_grid, num_bands=num_bands, &
+                                  num_exclude_bands=num_exclude_bands, num_kpts=num_kpts, num_wann=num_wann, &
+                                  checkpoint=checkpoint, have_disentangled=have_disentangled, ispostw90=.true., &
+                                  seedname=seedname, stdout=stdout, error=error, comm=comm)
     if (allocated(error)) call print_error_halt(error, ierr, stdout, stderr, comm)
 
     ! Distribute the information in the um and chk files to the other nodes

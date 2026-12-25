@@ -4424,6 +4424,17 @@ contains
 !~        endif
 !~     enddo
 
+    ! Local VASP 5.4 spinor convention: ISPINOR is the outer AMN loop.
+    ! Stable partition whole records, including axes, across all species.
+    if (spinors .and. num_proj > 0) then
+      if (any(abs(input_proj(:num_proj)%s) /= 1)) then
+        call set_error_input(error, 'Invalid spin label in block-ordered projections', comm)
+        return
+      end if
+      input_proj(:num_proj) = [pack(input_proj(:num_proj), input_proj(:num_proj)%s == 1), &
+                               pack(input_proj(:num_proj), input_proj(:num_proj)%s == -1)]
+    end if
+
     ! Normalise z-axis and x-axis and check/fix orthogonality
     do loop = 1, num_proj
 

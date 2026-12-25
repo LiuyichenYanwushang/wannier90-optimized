@@ -10,6 +10,19 @@ and distributed checkpoint collection (`src/library_extra.F90`).
 The release snapshot omits upstream GitHub Actions workflows.
 The original [LGPL license](LICENSE) applies.
 
+### Spinor projection order
+
+The 2026-12-24 change in `src/readwrite.F90` groups all spin-up
+projections before all spin-down projections across species. Each group
+keeps its original orbital order and quantization axes. This applies to
+all `spinors = true` inputs and matches the VASP 5.4 interface that
+writes AMN columns with spin as the outer loop.
+
+Check the column order of existing `.amn` files before reuse. The reader
+does not permute AMN columns. For an interface using interleaved spins,
+use the earlier revision `1573f33` or regenerate matching projections and
+overlaps. Check projection indices in `select_projections` as well.
+
 ---
 
 <p align="center">
